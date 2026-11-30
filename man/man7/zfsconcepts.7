@@ -21,7 +21,7 @@
 .\" Copyright 2019 Joyent, Inc.
 .\" Copyright 2023 Klara, Inc.
 .\"
-.Dd October 2, 2024
+.Dd December 1, 2026
 .Dt ZFSCONCEPTS 7
 .Os
 .
@@ -245,3 +245,154 @@ yet written to disk, or if they are encrypted, or the source and destination
 properties differ.
 The OS may add additional restrictions;
 for example, most versions of Linux will not allow clones across datasets.
+.Ss Content fingerprints
+On Linux, every regular file has a read-only
+.Sy trusted.zfs.content_fingerprint
+extended attribute, regardless of the
+.Sy xattr
+property.
+It is computed on demand and is not stored or listed.
+An attribute of that name stored by a version of ZFS without this feature is
+still listed, but its stored value can no longer be read, changed or removed.
+A program can check that the running ZFS provides the attribute: the directory
+.Pa org.openzfs:content_fingerprint
+exists in
+.Pa /sys/module/zfs/features.kernel ,
+or in
+.Pa /sys/fs/zfs/features.kernel
+when ZFS is built into the kernel.
+Like every attribute in the trusted namespace, it can be read only by a process
+with
+.Dv CAP_SYS_ADMIN
+in the initial user namespace; other processes get
+.Er ENODATA .
+Read it from the file on ZFS itself: a stacked file system such as overlayfs
+can answer with the value of a file in another of its layers.
+.Pp
+Its 32-byte value is a SHA-256 hash of a format tag, the pool's GUID, the
+file's size, and the layout and block pointers at the top of its data.
+A value is returned only once the transaction groups that wrote the file's
+data, or cloned or deduplicated blocks into it, are complete on disk.
+Two equal values read from one pool mean that the files held the same bytes at
+both reads, barring a hash collision, for data written with a checksum.
+This holds for two reads of one file and for reads of two files, such as a file
+and its copy in a snapshot.
+The value of a file whose data does not change stays the same when the pool is
+exported and imported, when the system reboots or crashes, and on failover.
+After a device removal, or soon after a change that writes no data, such as
+extending a file of more than one block with
+.Xr ftruncate 2 ,
+a crash or failover can bring back an earlier value.
+The value changes when
+.Nm zpool Cm reguid
+gives the pool a new GUID, and a later version of ZFS may compute other values
+for the same data.
+.Pp
+Equal values say nothing about the time between the reads: a change undone
+within one transaction group, a rollback, a forced receive or a rewind can
+restore an earlier value.
+Unequal values do not show that the bytes differ: rewriting the same data,
+deduplicating it with
+.Dv FIDEDUPERANGE ,
+or compressing or relocating it differently can change the value.
+After a device removal, the value can change once, when the block that holds
+the file's metadata on disk is next written.
+A failure, including
+.Er EAGAIN ,
+says nothing about the content.
+.Pp
+After a rewind
+.Po Nm zpool Cm import Fl F , Fl T
+or
+.Fl X Pc ,
+a block pointer seen before can name an address that now holds other data.
+After an import of an older copy of the pool's devices, such as a side of a
+mirror that missed later writes or a restored image, new data can also be
+written at the address and in the transaction group of a block seen before.
+Equal values then rely on the block checksums.
+For data written without a checksum
+.Po Sy checksum Ns = Ns Sy off
+or
+.Sy noparity Pc ,
+equal values do not show equal content at all, since nothing tells such data
+apart from other data at the same address.
+.Pp
+A read fails with
+.Er EAGAIN ,
+without waiting, while the value could miss a change or name data that is not
+yet on disk:
+.Bl -bullet -compact
+.It
+while the file is being written;
+.It
+until its last change, including a change to its metadata such as an access
+time update, has been written out with its transaction group;
+.It
+until the transaction groups that wrote its data, or cloned or deduplicated
+blocks into it, are complete on disk;
+.It
+while the block that holds its metadata on disk is being written, which also
+happens when a nearby file changes;
+.It
+outside snapshots, while any page of the file is in the page cache, for example
+after the file was memory-mapped.
+.El
+While the user, group or project accounting of a dataset is being upgraded, a
+change that writes no data can briefly be read even before it is written out.
+.Pp
+How long reads keep failing depends on the cause.
+A failure caused by a change ends once its transaction group is written out.
+.Nm zpool Cm sync
+writes out the open transaction group at once; otherwise transaction groups
+are written out regularly, usually within
+.Sy zfs_txg_timeout
+seconds
+.Pq see Xr zfs 4 ,
+but later on a busy pool, and not at all while the pool is suspended.
+.Xr fsync 2
+and
+.Xr sync 2
+commit the intent log and need not end the failure.
+A failure caused by a writer ends when the write does.
+A failure caused by cached pages lasts until the pages are dropped, which
+writing out transaction groups does not do.
+On Linux 5.4 and later,
+.Xr posix_fadvise 2
+with
+.Dv POSIX_FADV_DONTNEED
+over the whole file drops its pages that are clean and not mapped; the pages
+of a file that a process keeps mapped stay.
+.Pp
+The value is not keyed, so it can disclose content.
+A process that can read it can confirm a guess at the content of a small file
+whose data is stored in its block pointer, even when file permissions or a
+security module deny that process reading the file.
+A program that keeps values must protect them as it would the content.
+.Pp
+For example, a program that keeps a digest of a file's content together with
+the value that names it can skip reading the file while the value it reads
+equals the kept one.
+The digest fits the value if the program read the value and the content
+through one descriptor of the file opened for reading, with
+.Xr fgetxattr 2
+and
+.Xr read 2 ,
+and nothing changed the file from the start of the
+.Xr fgetxattr 2
+call to the end of the reading of the content: no write, even one undone later,
+and no rollback or receive of the dataset.
+Reading an equal value after the content does not show this.
+Unless the
+.Sy atime
+property is off or the file was opened with
+.Dv O_NOATIME ,
+reading the content can update the access time
+.Po see the
+.Sy atime
+and
+.Sy relatime
+properties
+.Pc ,
+and the next read of the value can then fail with
+.Er EAGAIN
+until that update is written out.
