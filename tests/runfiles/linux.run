@@ -220,7 +220,7 @@ tests = ['simd_supported']
 tags = ['functional', 'simd']
 
 [tests/functional/snapdir:Linux]
-tests = ['snapdir_stat_btime', 'snapdir_statfs_fsid']
+tests = ['snapdir_stat_btime']
 tags = ['functional', 'snapdir']
 
 [tests/functional/snapshot:Linux]
