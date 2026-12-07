@@ -28,10 +28,14 @@
  *
  * Kernel fpu methods:
  *	kfpu_allowed()
- *	kfpu_begin()
- *	kfpu_end()
+ *	kfpu_begin(kfpu_ctx_t *)
+ *	kfpu_end(kfpu_ctx_t *)
  *	kfpu_init()
  *	kfpu_fini()
+ *
+ * A region of FPU use is bracketed by kfpu_begin() and kfpu_end(), which
+ * take a kfpu_ctx_t that the caller declares for that region. It holds
+ * whatever the platform needs to keep between the two calls.
  *
  * SIMD support:
  *
@@ -79,6 +83,11 @@
 #include <sys/types.h>
 #include <asm/cpufeature.h>
 
+/* No state is kept between kfpu_begin() and kfpu_end(). */
+typedef struct kfpu_ctx {
+	char kfpu_unused;
+} kfpu_ctx_t;
+
 /*
  * Disable the WARN_ON_FPU() macro to prevent additional dependencies
  * when providing the kfpu_* functions.  Relevant warnings are included
@@ -107,8 +116,8 @@
 #define	kfpu_init()		0
 #define	kfpu_fini()		((void) 0)
 
-extern void kfpu_begin(void);
-extern void kfpu_end(void);
+extern void kfpu_begin(kfpu_ctx_t *ctx);
+extern void kfpu_end(kfpu_ctx_t *ctx);
 
 #else /* defined(KERNEL_EXPORTS_X86_FPU) */
 
@@ -277,7 +286,7 @@ kfpu_save_fsave(uint8_t *addr)
 }
 
 static inline void
-kfpu_begin(void)
+kfpu_begin(kfpu_ctx_t *ctx)
 {
 	/*
 	 * Preemption and interrupts must be disabled for the critical
@@ -294,24 +303,24 @@ kfpu_begin(void)
 	 */
 	uint8_t *state = zfs_kfpu_fpregs[smp_processor_id()];
 #if defined(HAVE_XSAVES)
-	if (static_cpu_has(X86_FEATURE_XSAVES)) {
+	if (cpu_feature_enabled(X86_FEATURE_XSAVES)) {
 		kfpu_do_xsave("xsaves", state, ~XFEATURE_MASK_XTILE);
 		return;
 	}
 #endif
 #if defined(HAVE_XSAVEOPT)
-	if (static_cpu_has(X86_FEATURE_XSAVEOPT)) {
+	if (cpu_feature_enabled(X86_FEATURE_XSAVEOPT)) {
 		kfpu_do_xsave("xsaveopt", state, ~XFEATURE_MASK_XTILE);
 		return;
 	}
 #endif
 #if defined(HAVE_XSAVE)
-	if (static_cpu_has(X86_FEATURE_XSAVE)) {
+	if (cpu_feature_enabled(X86_FEATURE_XSAVE)) {
 		kfpu_do_xsave("xsave", state, ~XFEATURE_MASK_XTILE);
 		return;
 	}
 #endif
-	if (static_cpu_has(X86_FEATURE_FXSR)) {
+	if (cpu_feature_enabled(X86_FEATURE_FXSR)) {
 		kfpu_save_fxsr(state);
 	} else {
 		kfpu_save_fsave(state);
@@ -355,22 +364,22 @@ kfpu_restore_fsave(uint8_t *addr)
 }
 
 static inline void
-kfpu_end(void)
+kfpu_end(kfpu_ctx_t *ctx)
 {
 	uint8_t  *state = zfs_kfpu_fpregs[smp_processor_id()];
 #if defined(HAVE_XSAVES)
-	if (static_cpu_has(X86_FEATURE_XSAVES)) {
+	if (cpu_feature_enabled(X86_FEATURE_XSAVES)) {
 		kfpu_do_xrstor("xrstors", state, ~XFEATURE_MASK_XTILE);
 		goto out;
 	}
 #endif
 #if defined(HAVE_XSAVE)
-	if (static_cpu_has(X86_FEATURE_XSAVE)) {
+	if (cpu_feature_enabled(X86_FEATURE_XSAVE)) {
 		kfpu_do_xrstor("xrstor", state, ~XFEATURE_MASK_XTILE);
 		goto out;
 	}
 #endif
-	if (static_cpu_has(X86_FEATURE_FXSR)) {
+	if (cpu_feature_enabled(X86_FEATURE_FXSR)) {
 		kfpu_restore_fxsr(state);
 	} else {
 		kfpu_restore_fsave(state);
