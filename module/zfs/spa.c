@@ -7939,11 +7939,13 @@ spa_export_common(const char *pool, int new_state, nvlist_t **oldconfig,
 	 * The pool will be in core if it's openable, in which case we can
 	 * modify its state.  Objsets may be open only because they're dirty,
 	 * so we have to force it to sync before checking spa_refcnt.
+	 * Datasets that were just closed hold the pool until their
+	 * asynchronous eviction runs, so wait for that even when the pool
+	 * is not syncing (e.g. imported read-only).
 	 */
-	if (spa->spa_sync_on) {
+	if (spa->spa_sync_on)
 		txg_wait_synced(spa->spa_dsl_pool, 0);
-		spa_evicting_os_wait(spa);
-	}
+	spa_evicting_os_wait(spa);
 
 	/*
 	 * A pool cannot be exported or destroyed if there are active
@@ -8578,6 +8580,16 @@ spa_vdev_attach(spa_t *spa, uint64_t guid, nvlist_t *nvroot, int replacing,
 	 */
 	vdev_t *min_vdev = raidz ? oldvd->vdev_child[0] : oldvd;
 	if (newvd->vdev_asize < vdev_get_min_asize(min_vdev))
+		return (spa_vdev_exit(spa, newrootvd, txg, EOVERFLOW));
+
+	/*
+	 * While a raidz vdev is being expanded, part of it still uses the
+	 * narrower pre-expansion layout, which needs more space per child.
+	 */
+	if (!raidz && oldvd->vdev_top->vdev_ops == &vdev_raidz_ops &&
+	    oldvd->vdev_top->vdev_rz_expanding &&
+	    newvd->vdev_asize <
+	    vdev_raidz_expand_child_min_asize(oldvd->vdev_top))
 		return (spa_vdev_exit(spa, newrootvd, txg, EOVERFLOW));
 
 	/*
@@ -9925,7 +9937,7 @@ spa_async_fault_vdev(vdev_t *vd, boolean_t *suspend)
 			/* A required disk is missing so suspend the pool */
 			*suspend = B_TRUE;
 		}
-		vdev_set_state(vd, B_TRUE, newstate, VDEV_AUX_ERR_EXCEEDED);
+		vdev_set_state(vd, B_FALSE, newstate, VDEV_AUX_ERR_EXCEEDED);
 	}
 	for (int c = 0; c < vd->vdev_children; c++)
 		spa_async_fault_vdev(vd->vdev_child[c], suspend);
@@ -11264,8 +11276,25 @@ spa_sync(spa_t *spa, uint64_t txg)
 	 * the end of spa_sync() so that consumers of spa_last_synced_txg()
 	 * will be guaranteed that all the processing associated with
 	 * that txg has been completed.
+	 *
+	 * vdev_raidz_io_start() maps i/o to an expanding RAID-Z vdev with
+	 * the reflow progress in spa_ubsync, and once that progress
+	 * advances, the old location of the range it passes can be
+	 * overwritten.  Take the range lock over that range, as
+	 * raidz_reflow_sync() did for spa_uberblock, so that no i/o that
+	 * uses the old location is still in flight.
 	 */
+	vdev_raidz_expand_t *vre = spa->spa_raidz_expand;
+	uint64_t synced_offset = RRSS_GET_OFFSET(&spa->spa_ubsync);
+	uint64_t reflow_offset = RRSS_GET_OFFSET(&spa->spa_uberblock);
+	zfs_locked_range_t *lr = NULL;
+	if (vre != NULL && reflow_offset > synced_offset) {
+		lr = zfs_rangelock_enter(&vre->vre_rangelock, synced_offset,
+		    reflow_offset - synced_offset, RL_WRITER);
+	}
 	spa->spa_ubsync = spa->spa_uberblock;
+	if (lr != NULL)
+		zfs_rangelock_exit(lr);
 	spa_config_exit(spa, SCL_CONFIG, FTAG);
 
 	spa_handle_ignored_writes(spa);
@@ -11633,9 +11662,18 @@ spa_vdev_activity_in_progress_impl(vdev_t *vd, zpool_wait_activity_t activity)
 	mutex_enter(lock);
 	mutex_enter(&spa->spa_activities_lock);
 
+	/*
+	 * A thread that has finished still has to sync out the new state
+	 * before it exits, and until it does the vdev cannot be initialized
+	 * or trimmed again.  Wait for the thread itself, not just the state,
+	 * so that a command issued after the wait returns does not fail with
+	 * EBUSY.
+	 */
 	boolean_t in_progress = (activity == ZPOOL_WAIT_INITIALIZE) ?
-	    (vd->vdev_initialize_state == VDEV_INITIALIZE_ACTIVE) :
-	    (vd->vdev_trim_state == VDEV_TRIM_ACTIVE);
+	    (vd->vdev_initialize_state == VDEV_INITIALIZE_ACTIVE ||
+	    vd->vdev_initialize_thread != NULL) :
+	    (vd->vdev_trim_state == VDEV_TRIM_ACTIVE ||
+	    vd->vdev_trim_thread != NULL);
 	mutex_exit(lock);
 
 	if (in_progress)

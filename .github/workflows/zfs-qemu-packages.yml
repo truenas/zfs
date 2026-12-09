@@ -54,7 +54,7 @@ on:
         description: "(optional) do version lookup only on repo test"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -63,7 +63,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ['almalinux8', 'almalinux9', 'almalinux10', 'fedora43', 'fedora44']
+        os: ['almalinux8', 'almalinux9', 'almalinux10', 'almalinux10-v2',
+             'fedora43', 'fedora44', 'fedora45']
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v6

@@ -11,8 +11,8 @@
 # https://opensource.org/license/CDDL-1.0.
 #
 
-. $STF_SUITE/tests/functional/snapdir/snapdir.kshlib
-. $STF_SUITE/tests/functional/snapdir/snapdir.cfg
+. $STF_SUITE/include/libtest.shlib
+. $STF_SUITE/tests/functional/snapshot/snapshot.cfg
 
 #
 # DESCRIPTION:
@@ -37,9 +37,11 @@ if ! is_linux ; then
 	log_unsupported "This test uses the Linux-only statfs_nomount helper"
 fi
 
+typeset fs=$TESTPOOL/$TESTFS1
+
 function cleanup
 {
-	destroy_pool $TESTPOOL
+	datasetexists $fs && destroy_dataset $fs -r
 }
 log_onexit cleanup
 
@@ -50,12 +52,16 @@ function fsid # <path>
 	echo $out
 }
 
-create_pool $TESTPOOL $DISKS
-log_must zfs create -o snapdir=visible -o mountpoint=$TESTDIR/fs \
-    $TESTPOOL/$TESTFS
-log_must zfs snapshot $TESTPOOL/$TESTFS@snap
+function get_mount_paths # <dataset>
+{
+	awk -v ds=$1 '$1 == ds { print $2 }' /proc/mounts | sort | xargs
+}
 
-typeset snap=$TESTPOOL/$TESTFS@snap
+# The group's setup has created $TESTPOOL; use a filesystem of our own.
+log_must zfs create -o snapdir=visible -o mountpoint=$TESTDIR/fs $fs
+log_must zfs snapshot $fs@snap
+
+typeset snap=$fs@snap
 typeset snapdir=$TESTDIR/fs/$SNAPROOT/snap
 typeset fs_fsid=$(fsid $TESTDIR/fs)
 

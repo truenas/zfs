@@ -32,15 +32,17 @@
 
 void
 // cppcheck-suppress syntaxError
-kfpu_begin(void)
+kfpu_begin(kfpu_ctx_t *ctx)
 {
+	(void) ctx;
 	kernel_fpu_begin();
 }
 
 void
 // cppcheck-suppress syntaxError
-kfpu_end(void)
+kfpu_end(kfpu_ctx_t *ctx)
 {
+	(void) ctx;
 	kernel_fpu_end();
 }
 
@@ -48,16 +50,18 @@ kfpu_end(void)
 
 void
 // cppcheck-suppress syntaxError
-kfpu_begin(void)
+kfpu_begin(kfpu_ctx_t *ctx)
 {
+	(void) ctx;
 	preempt_disable();
 	__kernel_fpu_begin();
 }
 
 void
 // cppcheck-suppress syntaxError
-kfpu_end(void)
+kfpu_end(kfpu_ctx_t *ctx)
 {
+	(void) ctx;
 	__kernel_fpu_end();
 	preempt_enable();
 }
