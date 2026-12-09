@@ -171,7 +171,22 @@ log_must user_run $owner rm $testfile
 #
 # REPARSE
 #
-# not allowed to be changed
+if is_linux; then
+	log_must touch $testfile
+	log_must $changeflags reparse $testfile
+	log_must hasflag reparse $testfile
+	log_must $changeflags 0 $testfile
+	log_must hasflag - $testfile
+	log_must rm $testfile
+	log_must user_run $owner touch $testfile
+	log_must user_run $owner $changeflags reparse $testfile
+	log_mustnot user_run $other $changeflags noreparse $testfile
+	log_must hasflag reparse $testfile
+	log_must user_run $owner $changeflags 0 $testfile
+	log_mustnot user_run $other $changeflags reparse $testfile
+	log_must hasflag - $testfile
+	log_must user_run $owner rm $testfile
+fi
 
 #
 # SPARSE

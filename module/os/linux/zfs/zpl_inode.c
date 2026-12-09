@@ -576,8 +576,7 @@ uint_t zpl_setattr_extra_key;
  * modified before it was born, so as FreeBSD setutimes() does, an explicit
  * mtime older than the birth time lowers the birth time unless the caller
  * set the birth time itself. As ZFS_IOC_SETDOSFLAGS does, only the DOS
- * attributes that would change are asked for, since zfs_setattr() refuses
- * any request for XAT_REPARSE, even one that changes nothing.
+ * attributes that would change are asked for.
  */
 static void
 zpl_setattr_xvattr(struct inode *ip, struct iattr *ia, xvattr_t *xva)

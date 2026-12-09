@@ -2359,9 +2359,13 @@ top:
 		}
 
 		if (XVA_ISSET_REQ(xvap, XAT_REPARSE)) {
-			mutex_exit(&zp->z_lock);
-			err = SET_ERROR(EPERM);
-			goto out3;
+			if (xoap->xoa_reparse !=
+			    ((zp->z_pflags & ZFS_REPARSE) != 0)) {
+				need_policy = TRUE;
+			} else {
+				XVA_CLR_REQ(xvap, XAT_REPARSE);
+				XVA_SET_REQ(tmpxvattr, XAT_REPARSE);
+			}
 		}
 
 		if (need_policy == FALSE &&
@@ -2698,6 +2702,9 @@ top:
 		}
 		if (XVA_ISSET_REQ(tmpxvattr, XAT_AV_QUARANTINED)) {
 			XVA_SET_REQ(xvap, XAT_AV_QUARANTINED);
+		}
+		if (XVA_ISSET_REQ(tmpxvattr, XAT_REPARSE)) {
+			XVA_SET_REQ(xvap, XAT_REPARSE);
 		}
 		if (XVA_ISSET_REQ(tmpxvattr, XAT_PROJINHERIT)) {
 			XVA_SET_REQ(xvap, XAT_PROJINHERIT);
