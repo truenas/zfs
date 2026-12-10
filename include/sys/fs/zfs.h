@@ -1733,10 +1733,16 @@ typedef enum zfs_ioc {
  * immutable and appendonly also need CAP_LINUX_IMMUTABLE. The VFS refuses
  * any xattr write to an immutable or append only file, so clearing those
  * two takes the ioctl. zsa_acl_len bytes after the header are kept for an
- * ACL and refused for now. The attribute is never stored or listed and
- * cannot be read. It exists so that io_uring based servers can set these
- * through IORING_OP_FSETXATTR instead of blocking calls and an ioctl. It
- * needs Linux 6.3 or later.
+ * ACL and refused for now.
+ * With TRUENAS_SETATTR_FL_COMMIT in zsa_flags, a call that works then
+ * commits the file to the intent log, as fsync(2) would. A call that fails
+ * commits nothing. A zsa_valid of 0 with the flag is a commit alone, which
+ * needs no right. The sync property of the dataset applies, so
+ * sync=disabled commits nothing. The flag lets a server commit a file it
+ * holds through an O_PATH descriptor, which fsync(2) refuses with EBADF.
+ * The attribute is never stored or listed and cannot be read. It exists so
+ * that io_uring based servers can set these through IORING_OP_FSETXATTR
+ * instead of blocking calls and an ioctl. It needs Linux 6.3 or later.
  */
 #define	TRUENAS_XATTR_SETATTR		"system.truenas_setattr"
 #define	TRUENAS_XATTR_SETATTR_VERSION	1
@@ -1754,6 +1760,9 @@ typedef enum zfs_ioc {
 #define	TRUENAS_SETATTR_BTIME		(1ULL << 5)
 #define	TRUENAS_SETATTR_DOSFLAGS	(1ULL << 6)
 #define	TRUENAS_SETATTR_ACL		(1ULL << 7)
+
+/* Bits of zsa_flags. COMMIT commits the file once the call works. */
+#define	TRUENAS_SETATTR_FL_COMMIT	(1U << 0)
 
 typedef struct truenas_xattr_time {
 	int64_t	zt_sec;
@@ -1774,7 +1783,7 @@ typedef struct truenas_xattr_setattr {
 	uint64_t	zsa_dos_set;	/* ZFS_DOS_FL_USER_VISIBLE bits */
 	uint64_t	zsa_dos_clear;
 	uint32_t	zsa_acl_len;	/* bytes of ACL after the header */
-	uint32_t	zsa_flags;	/* none yet, 0 */
+	uint32_t	zsa_flags;	/* TRUENAS_SETATTR_FL_* */
 	uint64_t	zsa_reserved[5]; /* 0 */
 } truenas_xattr_setattr_t;
 

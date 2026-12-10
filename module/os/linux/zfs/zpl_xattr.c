@@ -1943,6 +1943,11 @@ xattr_handler_t zpl_xattr_nfs41acl_handler =
  * signature is used because the set wrapper drops the dentry that
  * notify_change() needs.
  *
+ * With TRUENAS_SETATTR_FL_COMMIT, a call that works then commits the file
+ * through zpl_commit_metadata(), the commit that the Linux server asks of
+ * each change. The inode lock is still held, as it is when zfs_setattr()
+ * commits under sync=always.
+ *
  * The VFS checks nothing for a system.* xattr, and overlayfs forwards one
  * with the mounter's credentials, so through an overlay any caller could
  * act as the mounter. The TrueNAS kernel refuses system.truenas_* and
@@ -2025,15 +2030,19 @@ zpl_xattr_setattr_set(const struct xattr_handler *handler,
 	struct iattr ia = { .ia_valid = ATTR_CTIME };
 	int64_t atime = UTIME_OMIT, mtime = UTIME_OMIT, btime = UTIME_OMIT;
 	uint64_t valid;
+	boolean_t commit;
 	int i, error;
 
 	if (value == NULL || size < sizeof (*sa) || flags != 0)
 		return (-EINVAL);
 
+	/* A zsa_valid of 0 is a commit alone, which needs the flag. */
 	valid = sa->zsa_valid;
+	commit = (sa->zsa_flags & TRUENAS_SETATTR_FL_COMMIT) != 0;
 	if (sa->zsa_version != TRUENAS_XATTR_SETATTR_VERSION ||
-	    sa->zsa_hdrsize != sizeof (*sa) || sa->zsa_flags != 0 ||
-	    size != sizeof (*sa) + sa->zsa_acl_len || valid == 0 ||
+	    sa->zsa_hdrsize != sizeof (*sa) ||
+	    size != sizeof (*sa) + sa->zsa_acl_len ||
+	    (valid == 0 && !commit) ||
 	    ((valid & TRUENAS_SETATTR_ACL) != 0) != (sa->zsa_acl_len != 0))
 		return (-EINVAL);
 	for (i = 0; i < ARRAY_SIZE(sa->zsa_reserved); i++) {
@@ -2041,8 +2050,12 @@ zpl_xattr_setattr_set(const struct xattr_handler *handler,
 			return (-EINVAL);
 	}
 
-	/* The ACL is not taken yet, so a program can probe for it. */
-	if (valid & ~ZPL_SETATTR_KNOWN)
+	/*
+	 * An unknown bit is EOPNOTSUPP, so a program can probe for it. The ACL
+	 * is not taken yet.
+	 */
+	if ((valid & ~ZPL_SETATTR_KNOWN) ||
+	    (sa->zsa_flags & ~TRUENAS_SETATTR_FL_COMMIT))
 		return (-EOPNOTSUPP);
 
 	if (valid & TRUENAS_SETATTR_MODE) {
@@ -2162,18 +2175,24 @@ zpl_xattr_setattr_set(const struct xattr_handler *handler,
 		extra.zse_valid |= TRUENAS_SETATTR_DOSFLAGS;
 	}
 
-	/* As utimensat(2) does with UTIME_OMIT alone, change nothing. */
-	if (ia.ia_valid == ATTR_CTIME && extra.zse_valid == 0)
-		return (0);
+	/*
+	 * As utimensat(2) does with UTIME_OMIT alone, change nothing. A commit
+	 * alone comes this way too.
+	 */
+	if (ia.ia_valid == ATTR_CTIME && extra.zse_valid == 0) {
+		error = 0;
+	} else if (extra.zse_valid == 0) {
+		error = notify_change(idmap, dentry, &ia, NULL);
+	} else {
+		error = -tsd_set(zpl_setattr_extra_key, &extra);
+		if (error == 0) {
+			error = notify_change(idmap, dentry, &ia, NULL);
+			(void) tsd_set(zpl_setattr_extra_key, NULL);
+		}
+	}
 
-	if (extra.zse_valid == 0)
-		return (notify_change(idmap, dentry, &ia, NULL));
-
-	error = tsd_set(zpl_setattr_extra_key, &extra);
-	if (error)
-		return (-error);
-	error = notify_change(idmap, dentry, &ia, NULL);
-	(void) tsd_set(zpl_setattr_extra_key, NULL);
+	if (error == 0 && commit)
+		error = zpl_commit_metadata(ip);
 	return (error);
 }
 

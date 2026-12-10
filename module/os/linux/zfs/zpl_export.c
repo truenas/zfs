@@ -228,7 +228,7 @@ zpl_get_parent(struct dentry *child)
 	return (d_obtain_alias(ZTOI(zp)));
 }
 
-static int
+int
 zpl_commit_metadata(struct inode *inode)
 {
 	cred_t *cr = CRED();
