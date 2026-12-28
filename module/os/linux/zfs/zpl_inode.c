@@ -575,8 +575,11 @@ uint_t zpl_setattr_extra_key;
  * so that all of it is written in one transaction. A file cannot have been
  * modified before it was born, so as FreeBSD setutimes() does, an explicit
  * mtime older than the birth time lowers the birth time unless the caller
- * set the birth time itself. As ZFS_IOC_SETDOSFLAGS does, only the DOS
- * attributes that would change are asked for.
+ * set the birth time itself. As there, that holds only for utimensat(2) and
+ * the like, which set ATTR_TIMES_SET. nfsd does not, and the mtime it sets
+ * may be the verifier of an exclusive create and not a time at all. As
+ * ZFS_IOC_SETDOSFLAGS does, only the DOS attributes that would change are
+ * asked for.
  */
 static void
 zpl_setattr_xvattr(struct inode *ip, struct iattr *ia, xvattr_t *xva)
@@ -596,7 +599,8 @@ zpl_setattr_xvattr(struct inode *ip, struct iattr *ia, xvattr_t *xva)
 		}
 	}
 
-	if (btime == NULL && (ia->ia_valid & ATTR_MTIME_SET) &&
+	if (btime == NULL && (ia->ia_valid & ATTR_TIMES_SET) &&
+	    (ia->ia_valid & ATTR_MTIME_SET) &&
 	    timespec64_compare(&ia->ia_mtime, &ITOZ(ip)->z_btime) < 0)
 		btime = &ia->ia_mtime;
 
